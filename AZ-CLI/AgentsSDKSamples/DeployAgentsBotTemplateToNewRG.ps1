@@ -17,13 +17,18 @@
 # ============================================================
 # 0) Fixed parameters. Edit ONLY subscription and suffix for uniqueness.
 # ============================================================
-$SubscriptionId = "xxxxxx-xxxxxxxx-xxxxxxxxxxxxxx"
+$SubscriptionId = "83454b68-9b7f-41a7-b08e-936b629f865b"
 
-$RG             = "BotResourceGroup"
-$Location       = "westeurope"
+$RG             = "BotResourceGroupp"
+$Location       = "southindia"            # Region for RG + App Service (pick one with App Service quota)
+$BotLocation    = "global"                         # Azure Bot only supports global/westeurope/westus/centralindia
 $Suffix         = "124"
 
 $PlanName       = "dlaseecho-win-plan" + $Suffix
+# App Service plan SKUs to try in order - the first one with available quota in $Location is used.
+# (Quota is per subscription, region and SKU family; e.g. S1 may be 0 while P0v3/B1 are available.)
+# D1 (Shared) is not listed: it doesn't support Always On, which this script enables.
+$PlanSkus       = @("B1", "S1")
 $WebAppName     = "dlaseagentsnetapp" + $Suffix     # MUST be globally unique; change if taken
 $DotNetVersion  = "v8.0"                          # .NET 8.0
 
@@ -39,16 +44,34 @@ az account set --subscription $SubscriptionId
 # ============================================================
 # 2) Create RG
 # ============================================================
-az group create --name $RG --location $Location
+$rgExists = az group exists --name $RG
+if ($rgExists -eq "true") {
+  Write-Host "Resource group '$RG' already exists (location: $(az group show --name $RG --query location -o tsv)) - reusing it."
+} else {
+  az group create --name $RG --location $Location
+}
 
 # ============================================================
 # 3) Create Windows App Service Plan + WebApp + WebSockets
 # ============================================================
-az appservice plan create `
-  --resource-group $RG `
-  --name $PlanName `
-  --location $Location `
-  --sku S1
+$PlanSku = $null
+foreach ($sku in $PlanSkus) {
+  Write-Host "Trying App Service plan SKU $sku in $Location..."
+  $planOut = az appservice plan create `
+    --resource-group $RG `
+    --name $PlanName `
+    --location $Location `
+    --sku $sku `
+    --is-linux false `
+    --only-show-errors -o none 2>&1   # az CLI now defaults to Linux plans; force Windows
+  if ($LASTEXITCODE -eq 0) { $PlanSku = $sku; break }
+  if ("$planOut" -notmatch "quota") { Write-Host $planOut; throw "App Service plan creation failed (not a quota error)." }
+  Write-Host "  No quota for $sku in $Location - trying the next SKU."
+}
+if (-not $PlanSku) {
+  throw "No App Service quota in $Location for any of: $($PlanSkus -join ', '). Change `$Location, add SKUs to `$PlanSkus, or request quota at https://aka.ms/azure-quota (Provider: App Service)."
+}
+Write-Host "App Service plan '$PlanName' created with SKU $PlanSku (Windows)."
 
 az webapp create `
   --resource-group $RG `
@@ -124,7 +147,7 @@ az webapp restart --resource-group $RG --name $WebAppName
 az bot create `
   --resource-group $RG `
   --name $BotName `
-  --location $Location `
+  --location $BotLocation `
   --appid $AppId `
   --app-type SingleTenant `
   --tenant-id $TenantId `
@@ -370,8 +393,10 @@ $pairs = @()
 $pairs += Build-AssignPair 'SubscriptionId' $SubscriptionId
 $pairs += Build-AssignPair 'RG' $RG
 $pairs += Build-AssignPair 'Location' $Location
+$pairs += Build-AssignPair 'BotLocation' $BotLocation
 $pairs += Build-AssignPair 'Suffix' $Suffix
 $pairs += Build-AssignPair 'PlanName' $PlanName
+$pairs += Build-AssignPair 'PlanSku' $PlanSku
 $pairs += Build-AssignPair 'WebAppName' $WebAppName
 $pairs += Build-AssignPair 'DotNetVersion' $DotNetVersion
 $pairs += Build-AssignPair 'BotName' $BotName

@@ -124,7 +124,8 @@ az appservice plan create `
   --resource-group $RG `
   --name $PlanName `
   --location $Location `
-  --sku S1
+  --sku S1 `
+  --is-linux false   # az CLI now defaults to Linux plans; force Windows
 
 az webapp create `
   --resource-group $RG `
