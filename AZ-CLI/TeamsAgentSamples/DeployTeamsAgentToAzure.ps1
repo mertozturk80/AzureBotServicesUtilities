@@ -23,13 +23,13 @@
 # ============================================================
 # 0) Fixed parameters. Edit ONLY subscription and suffix for uniqueness.
 # ============================================================
-$SubscriptionId = "83454b68-9b7f-41a7-b08e-936b629f865b"
-$TenantId       = "16b3c013-d300-468d-ac64-7eda0820b6d3"   # Tenant of the subscription (identity + bot live here)
+$SubscriptionId = "d56dfcd4-be40-4b01-b555-e349bf60dc27"
+$TenantId       = "1eb008e1-0504-428c-9444-5f9cc4fdce8b"   # Tenant of the subscription (identity + bot live here)
 
 $RG             = "TeamsBotResourceGroup"
 $Location       = "southindia"                     # Region for RG, App Service and the managed identity
 $BotLocation    = "global"                         # Azure Bot only supports global/westeurope/westus/centralindia
-$Suffix         = "1234"
+$Suffix         = "2345"
 
 $PlanName       = "botcards-win-plan" + $Suffix
 $WebAppName     = "botcardsagent" + $Suffix         # MUST be globally unique; change if taken
@@ -93,6 +93,7 @@ az appservice plan create `
   --location $Location `
   --sku S1 `
   --is-linux false | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "az appservice plan create failed." }
 
 if ((az appservice plan show --resource-group $RG --name $PlanName --query reserved -o tsv) -eq "true") {
   throw "App Service plan '$PlanName' is Linux; expected Windows."
@@ -103,11 +104,21 @@ if ($ExistingSiteKind -match "linux") {
   throw "Web App '$WebAppName' already exists as LINUX ($ExistingSiteKind). Delete it or change `$Suffix/`$WebAppName - this script deploys to Windows."
 }
 
+# Web App names are globally unique - fail early if the name is owned by someone else
+if (-not $ExistingSiteKind) {
+  $NameCheck = az webapp list --query "[?name=='$WebAppName'] | length(@)" -o tsv 2>$null
+  $DnsTaken  = $null -ne (Resolve-DnsName "$WebAppName.azurewebsites.net" -ErrorAction SilentlyContinue)
+  if ($NameCheck -eq "0" -and $DnsTaken) {
+    throw "Web App name '$WebAppName' is already taken globally (outside this subscription). Change `$Suffix and re-run."
+  }
+}
+
 az webapp create `
   --resource-group $RG `
   --name $WebAppName `
   --plan $PlanName `
   --runtime $DotNetRuntime | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "az webapp create failed for '$WebAppName' (name may be taken globally - change `$Suffix)." }
 
 # Pin the Windows .NET stack explicitly (in-process ASP.NET Core hosting on IIS, 64-bit)
 az webapp config set `
@@ -117,6 +128,7 @@ az webapp config set `
   --use-32bit-worker-process false `
   --web-sockets-enabled true `
   --always-on true | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "az webapp config set failed." }
 
 Write-Host "Web App OS/kind: $(az webapp show --resource-group $RG --name $WebAppName --query kind -o tsv)"
 
@@ -284,10 +296,12 @@ New-TeamsIcon -Path (Join-Path $TeamsPkgFolder "color.png")   -Size 192 -Outline
 New-TeamsIcon -Path (Join-Path $TeamsPkgFolder "outline.png") -Size 32  -Outline $true
 
 $manifest = [ordered]@{
-  '$schema'       = "https://developer.microsoft.com/en-us/json-schemas/teams/v1.19/MicrosoftTeams.schema.json"
-  manifestVersion = "1.19"
+  '$schema'       = "https://developer.microsoft.com/en-us/json-schemas/teams/v1.25/MicrosoftTeams.schema.json"
+  manifestVersion = "1.25"
   version         = "1.0.0"
   id              = $TeamsAppId
+  # Enables the app in standard, private and shared channels (v1.25+, replaces supportedChannelTypes)
+  supportsChannelFeatures = "tier1"
   developer       = [ordered]@{
     name          = "Contoso"
     websiteUrl    = $WebAppUrl
